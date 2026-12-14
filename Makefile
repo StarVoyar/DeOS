@@ -15,9 +15,9 @@ help:
 		'  make test    Run host-side unit tests' \
 		'  make fmt     Format Rust sources' \
 		'  make lint    Run Clippy on the UEFI target' \
-		'  make build   Build the UEFI application' \
+		'  make build   Build the UEFI loader and freestanding kernel' \
 		'  make image   Create a GPT/FAT32 boot image' \
-		'  make run     Boot the image in QEMU with OVMF' \
+		'  make run     Boot the text terminal in QEMU with OVMF' \
 		'  make clean   Remove generated build artifacts'
 
 check:
@@ -43,4 +43,4 @@ run: image
 
 clean:
 	$(CARGO) clean
-	rm -f "$(IMAGE)" build/OVMF_VARS.fd
+	rm -f "$(IMAGE)" build/OVMF_VARS.fd build/OVMF_VARS-QEMU.fd

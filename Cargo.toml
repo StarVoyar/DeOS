@@ -3,7 +3,7 @@ name = "domi"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
-description = "A UEFI-native, text-only Rust environment"
+description = "A standalone x86_64 Rust kernel with a serial terminal"
 
 [dependencies]
 uefi = { version = "0.42.0", default-features = false, features = ["panic_handler"], optional = true }

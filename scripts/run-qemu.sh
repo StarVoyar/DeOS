@@ -23,6 +23,10 @@ cp "$firmware_vars_template" "$firmware_vars"
 exec qemu-system-x86_64 \
     -machine q35 \
     -m 256M \
+    -nographic \
+    -monitor none \
+    -serial stdio \
+    -no-reboot \
     -drive "if=pflash,format=raw,readonly=on,file=$firmware_code" \
     -drive "if=pflash,format=raw,file=$firmware_vars" \
     -drive "format=raw,file=$image"

@@ -1,135 +1,57 @@
 #![no_main]
 #![no_std]
-#![forbid(unsafe_code)]
+#![deny(unsafe_op_in_unsafe_fn)]
 
-use core::fmt::Write;
-use core::hint::spin_loop;
-use domi::{Command, parse_command};
-use uefi::proto::console::text::{Key, ScanCode};
-use uefi::{ResultExt, Status, boot, entry, runtime, system};
+mod kernel;
 
-const INPUT_CAPACITY: usize = 128;
+use domi::{filesystem, memory, scheduler, shell};
+use uefi::boot::{self, AllocateType};
+use uefi::mem::memory_map::MemoryType;
+use uefi::{Status, cstr16, entry, system};
+
+const KERNEL_STACK_PAGES: usize = 16;
+const PAGE_SIZE: usize = 4096;
+
+unsafe extern "efiapi" {
+    fn domi_switch_stack(stack_top: usize, memory_map: *const u8) -> !;
+}
 
 #[entry]
 fn main() -> Status {
-    match run() {
-        Ok(()) => Status::SUCCESS,
-        Err(error) => error.status(),
-    }
-}
-
-fn run() -> uefi::Result<()> {
-    system::with_stdout(|stdout| stdout.clear())?;
-    write_stdout(|stdout| {
-        writeln!(stdout, "Domi {}", env!("CARGO_PKG_VERSION"))?;
-        writeln!(stdout, "UEFI text environment | Rust")?;
-        writeln!(stdout, "Type 'help' to list available commands.\n")
-    })?;
-
-    let mut buffer = [0; INPUT_CAPACITY];
-
-    loop {
-        write_stdout(|stdout| write!(stdout, "domi> "))?;
-        let length = read_line(&mut buffer)?;
-
-        match parse_command(&buffer[..length]) {
-            Command::About => print_about()?,
-            Command::Clear => system::with_stdout(|stdout| stdout.clear())?,
-            Command::Exit => return Ok(()),
-            Command::Help => print_help()?,
-            Command::Reboot => {
-                runtime::reset(runtime::ResetType::COLD, Status::SUCCESS, None);
-                loop {
-                    spin_loop();
-                }
-            }
-            Command::Shutdown => {
-                runtime::reset(runtime::ResetType::SHUTDOWN, Status::SUCCESS, None);
-                loop {
-                    spin_loop();
-                }
-            }
-            Command::Version => {
-                write_stdout(|stdout| writeln!(stdout, "Domi {}", env!("CARGO_PKG_VERSION")))?
-            }
-            Command::Unknown => write_stdout(|stdout| {
-                writeln!(
-                    stdout,
-                    "Unknown command. Type 'help' for available commands."
-                )
-            })?,
-        }
-    }
-}
-
-fn read_line(buffer: &mut [u8]) -> uefi::Result<usize> {
-    let mut length = 0;
-
-    loop {
-        let key = system::with_stdin(|input| {
-            let event = input.wait_for_key_event()?;
-            boot::wait_for_event(&[event]).discard_errdata()?;
-            input.read_key()
-        })?;
-
-        match key {
-            Some(Key::Printable(character)) => {
-                let code = u16::from(character);
-                match code {
-                    0x0D | 0x0A => {
-                        write_stdout(|stdout| writeln!(stdout))?;
-                        return Ok(length);
-                    }
-                    0x08 | 0x7F if length > 0 => {
-                        length -= 1;
-                        write_stdout(|stdout| write!(stdout, "\u{8} \u{8}"))?;
-                    }
-                    0x20..=0x7E if length < buffer.len() => {
-                        buffer[length] = code as u8;
-                        length += 1;
-                        write_stdout(|stdout| write!(stdout, "{}", char::from(code as u8)))?;
-                    }
-                    _ => {}
-                }
-            }
-            Some(Key::Special(ScanCode::DELETE)) if length > 0 => {
-                length -= 1;
-                write_stdout(|stdout| write!(stdout, "\u{8} \u{8}"))?;
-            }
-            _ => {}
-        }
-    }
-}
-
-fn write_stdout<F>(mut write: F) -> uefi::Result<()>
-where
-    F: FnMut(&mut uefi::proto::console::text::Output) -> core::fmt::Result,
-{
-    system::with_stdout(|stdout| write(stdout)).map_err(|_| Status::DEVICE_ERROR.into())
-}
-
-fn print_about() -> uefi::Result<()> {
-    write_stdout(|stdout| {
-        writeln!(
-            stdout,
-            "Domi is a Rust-based, UEFI-native text environment."
-        )?;
-        writeln!(
-            stdout,
-            "This release runs as a firmware application; a standalone kernel and hardware drivers are future work."
-        )
+    if system::with_stdout(|stdout| {
+        stdout.clear()?;
+        stdout.output_string(cstr16!("Domi loader: starting.\r\n"))
     })
-}
+    .is_err()
+    {
+        return Status::DEVICE_ERROR;
+    }
 
-fn print_help() -> uefi::Result<()> {
-    write_stdout(|stdout| {
-        writeln!(stdout, "Available commands:")?;
-        writeln!(stdout, "  about     Describe this Domi release")?;
-        writeln!(stdout, "  clear     Clear the terminal")?;
-        writeln!(stdout, "  exit      Return to the firmware boot manager")?;
-        writeln!(stdout, "  help      Show this command list")?;
-        writeln!(stdout, "  reboot    Restart the system")?;
-        writeln!(stdout, "  shutdown  Power off the system")?;
-        writeln!(stdout, "  version   Show the Domi version")
-    })
+    kernel::drivers::initialize_serial();
+    crate::kprint!("Domi UEFI loader: preparing standalone kernel.\n");
+
+    let stack = match boot::allocate_pages(
+        AllocateType::AnyPages,
+        MemoryType::LOADER_DATA,
+        KERNEL_STACK_PAGES,
+    ) {
+        Ok(stack) => stack,
+        Err(error) => {
+            crate::kprint!("Domi: could not allocate the kernel stack.\n");
+            return error.status();
+        }
+    };
+
+    let Some(stack_top) = (stack.as_ptr() as usize).checked_add(KERNEL_STACK_PAGES * PAGE_SIZE)
+    else {
+        return Status::OUT_OF_RESOURCES;
+    };
+
+    // SAFETY: No UEFI protocol references are held, and the assembly handoff
+    // immediately switches to the dedicated LOADER_DATA stack.
+    let memory_map = unsafe { boot::exit_boot_services(None) };
+
+    // SAFETY: The stack and memory-map storage remain reserved in the final
+    // map, and this non-returning handoff stops using the UEFI stack.
+    unsafe { domi_switch_stack(stack_top, core::ptr::addr_of!(memory_map).cast::<u8>()) }
 }
