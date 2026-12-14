@@ -1,7 +1,3 @@
-# Build files
-build/
-dist/
-
-# Windows system folders
-System Volume Information/
-$RECYCLE.BIN/
+/target/
+/build/
+/dist/

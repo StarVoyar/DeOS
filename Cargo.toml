@@ -1,0 +1,23 @@
+[package]
+name = "domi"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "A UEFI-native, text-only Rust environment"
+
+[dependencies]
+uefi = { version = "0.42.0", default-features = false, features = ["panic_handler"], optional = true }
+
+[features]
+default = ["uefi-app"]
+uefi-app = ["dep:uefi"]
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "domi"
+path = "src/main.rs"
+test = false
+bench = false
+required-features = ["uefi-app"]

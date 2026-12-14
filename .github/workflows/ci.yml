@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-uefi
+          components: clippy, rustfmt
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Run host-side tests
+        run: cargo test --no-default-features --target x86_64-unknown-linux-gnu
+      - name: Run Clippy
+        run: cargo clippy --target x86_64-unknown-uefi -- -D warnings
+      - name: Build UEFI application
+        run: cargo build --release --target x86_64-unknown-uefi

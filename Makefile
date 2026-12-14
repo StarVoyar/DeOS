@@ -1,60 +1,46 @@
-OUTPUT_DIR := build
-DIST_DIR := dist
-SRC_DIR := src
-IMAGE := $(DIST_DIR)/DeOS.img
+CARGO ?= cargo
+TARGET := x86_64-unknown-uefi
+HOST_TARGET := x86_64-unknown-linux-gnu
+EFI_BINARY := target/$(TARGET)/release/domi.efi
+IMAGE := build/Domi.img
 
-ASM_SOURCES := $(shell find $(SRC_DIR) -type f -name '*.asm')
-ASM_BINARIES := $(patsubst $(SRC_DIR)/%.asm,$(OUTPUT_DIR)/%.bin,$(ASM_SOURCES))
+.PHONY: all help check test fmt lint build image run clean
 
-C_SOURCES := $(shell find $(SRC_DIR) -type f -name '*.c')
-C_BINARIES := $(patsubst $(SRC_DIR)/%.c,$(OUTPUT_DIR)/%.exe,$(C_SOURCES))
+all: build
 
-STAGE1 := $(OUTPUT_DIR)/bootloader/stages/stage1.bin
-STAGE2 := $(OUTPUT_DIR)/bootloader/stages/stage2.bin
-MAKEBOOT := $(OUTPUT_DIR)/utility/makeboot/makeboot.exe
+help:
+	@printf '%s\n' \
+		'Domi development targets:' \
+		'  make check   Check the UEFI target' \
+		'  make test    Run host-side unit tests' \
+		'  make fmt     Format Rust sources' \
+		'  make lint    Run Clippy on the UEFI target' \
+		'  make build   Build the UEFI application' \
+		'  make image   Create a GPT/FAT32 boot image' \
+		'  make run     Boot the image in QEMU with OVMF' \
+		'  make clean   Remove generated build artifacts'
 
-.PHONY: all build install image debug clean
+check:
+	$(CARGO) check --target $(TARGET)
 
-all: clean install build image debug
+test:
+	$(CARGO) test --no-default-features --target $(HOST_TARGET)
 
-build: $(ASM_BINARIES) $(C_BINARIES)
+fmt:
+	$(CARGO) fmt --all
 
-$(OUTPUT_DIR)/%.bin: $(SRC_DIR)/%.asm
-	mkdir -p $(dir $@)
-	fasm $< $@
+lint:
+	$(CARGO) clippy --target $(TARGET) -- -D warnings
 
-$(OUTPUT_DIR)/%.exe: $(SRC_DIR)/%.c
-	mkdir -p $(dir $@)
-	clang -Wall -Wextra -O2 $< -o $@
-
-install:
-	@set -e; \
-	if command -v pacman >/dev/null 2>&1; then \
-		PACKAGES="fasm mingw-w64-x86_64-clang mingw-w64-x86_64-qemu gdisk"; \
-		for package in $$PACKAGES; do \
-			pacman -S --needed --noconfirm $$package; \
-		done; \
-	elif command -v apt >/dev/null 2>&1; then \
-		sudo apt update; \
-		PACKAGES="fasm clang qemu-system-x86 gdisk"; \
-		sudo apt install -y $$PACKAGES; \
-	else \
-		echo "Error: Neither pacman nor apt was found."; \
-		exit 1; \
-	fi
+build:
+	$(CARGO) build --release --target $(TARGET)
 
 image: build
-	mkdir -p $(DIST_DIR)
-	dd if=/dev/zero of=$(IMAGE) bs=1048576 count=10
-	sgdisk --clear --new=1:2048:+8M --typecode=1:EF00 $(IMAGE)
-	dd if=$(STAGE1) of=$(IMAGE) bs=512 seek=0 conv=notrunc
-	dd if=$(STAGE2) of=$(IMAGE) bs=512 seek=1 conv=notrunc
-	$(MAKEBOOT) $(IMAGE) $(STAGE1)
+	./scripts/create-image.sh "$(EFI_BINARY)" "$(IMAGE)"
 
-debug: image
-	qemu-system-x86_64 -drive format=raw,file=$(IMAGE)
+run: image
+	./scripts/run-qemu.sh "$(IMAGE)"
 
 clean:
-	sudo umount $(OUTPUT_DIR)/img 2>/dev/null || true
-	sudo losetup -D
-	rm -rf $(OUTPUT_DIR) $(DIST_DIR)
+	$(CARGO) clean
+	rm -f "$(IMAGE)" build/OVMF_VARS.fd
