@@ -1,12 +1,15 @@
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Command<'a> {
     About,
+    Auth(&'a [u8]),
     Cat(&'a [u8]),
     Clear,
+    Echo(&'a [u8]),
     Help,
     List,
     Memory,
     Reboot,
+    RunScript(&'a [u8]),
     Version,
     Write { path: &'a [u8], contents: &'a [u8] },
     Unknown,
@@ -18,10 +21,26 @@ pub fn parse_command(input: &[u8]) -> Command<'_> {
 
     if name.eq_ignore_ascii_case(b"about") && arguments.is_empty() {
         Command::About
+    } else if name.eq_ignore_ascii_case(b"auth") {
+        let (path, remainder) = split_word(arguments);
+        if remainder.is_empty() && is_script_path(path) {
+            Command::Auth(path)
+        } else {
+            Command::Unknown
+        }
     } else if name.eq_ignore_ascii_case(b"cat") && !arguments.is_empty() {
         Command::Cat(arguments)
     } else if name.eq_ignore_ascii_case(b"clear") && arguments.is_empty() {
         Command::Clear
+    } else if name.eq_ignore_ascii_case(b"domiscript") {
+        let (path, remainder) = split_word(arguments);
+        if remainder.is_empty() && is_script_path(path) {
+            Command::RunScript(path)
+        } else {
+            Command::Unknown
+        }
+    } else if name.eq_ignore_ascii_case(b"echo") {
+        Command::Echo(arguments)
     } else if name.eq_ignore_ascii_case(b"help") && arguments.is_empty() {
         Command::Help
     } else if name.eq_ignore_ascii_case(b"ls") && arguments.is_empty() {
@@ -39,9 +58,73 @@ pub fn parse_command(input: &[u8]) -> Command<'_> {
         } else {
             Command::Write { path, contents }
         }
+    } else if arguments.is_empty() && is_script_path(name) {
+        Command::RunScript(name)
     } else {
         Command::Unknown
     }
+}
+
+pub struct ScriptLines<'a> {
+    remaining: &'a [u8],
+}
+
+impl<'a> ScriptLines<'a> {
+    pub fn new(script: &'a [u8]) -> Self {
+        Self { remaining: script }
+    }
+}
+
+impl<'a> Iterator for ScriptLines<'a> {
+    type Item = &'a [u8];
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if self.remaining.is_empty() {
+                return None;
+            }
+
+            let separator = self
+                .remaining
+                .iter()
+                .position(|byte| matches!(*byte, b'\n' | b';'));
+            let line = match separator {
+                Some(index) => {
+                    let line = &self.remaining[..index];
+                    self.remaining = &self.remaining[index + 1..];
+                    line
+                }
+                None => {
+                    let line = self.remaining;
+                    self.remaining = &[];
+                    line
+                }
+            };
+            let line = trim_ascii(line);
+            if line.is_empty() || line[0] == b'#' {
+                continue;
+            }
+            return Some(line);
+        }
+    }
+}
+
+fn is_script_path(path: &[u8]) -> bool {
+    let Some(relative) = path.strip_prefix(b"./") else {
+        return false;
+    };
+    if relative.len() < 4
+        || relative.len() + 1 > 64
+        || !relative.ends_with(b".ds")
+        || relative.iter().any(|byte| *byte <= b' ' || *byte == 0x7f)
+        || relative.windows(2).any(|window| window == b"//")
+    {
+        return false;
+    }
+
+    relative
+        .split(|byte| *byte == b'/')
+        .all(|segment| !segment.is_empty() && segment != b"." && segment != b"..")
 }
 
 fn split_word(input: &[u8]) -> (&[u8], &[u8]) {
@@ -64,7 +147,7 @@ fn trim_ascii(mut input: &[u8]) -> &[u8] {
 
 #[cfg(test)]
 mod tests {
-    use super::{Command, parse_command};
+    use super::{Command, ScriptLines, parse_command};
 
     #[test]
     fn parses_kernel_commands_and_arguments() {
@@ -72,8 +155,24 @@ mod tests {
         assert_eq!(parse_command(b"mem"), Command::Memory);
         assert_eq!(parse_command(b"ls"), Command::List);
         assert_eq!(
+            parse_command(b"echo hello world"),
+            Command::Echo(b"hello world")
+        );
+        assert_eq!(
             parse_command(b"cat /README.TXT"),
             Command::Cat(b"/README.TXT")
+        );
+        assert_eq!(
+            parse_command(b"./example.ds"),
+            Command::RunScript(b"./example.ds")
+        );
+        assert_eq!(
+            parse_command(b"domiscript ./example.ds"),
+            Command::RunScript(b"./example.ds")
+        );
+        assert_eq!(
+            parse_command(b"auth ./example.ds"),
+            Command::Auth(b"./example.ds")
         );
         assert_eq!(
             parse_command(b"write /note hello world"),
@@ -91,5 +190,18 @@ mod tests {
         assert_eq!(parse_command(b"cat"), Command::Unknown);
         assert_eq!(parse_command(b"write /note"), Command::Unknown);
         assert_eq!(parse_command(b"write /note "), Command::Unknown);
+        assert_eq!(parse_command(b"auth ./../secret.ds"), Command::Unknown);
+        assert_eq!(parse_command(b"./example.sh"), Command::Unknown);
+        assert_eq!(
+            parse_command(b"domiscript ./example.ds extra"),
+            Command::Unknown
+        );
+    }
+
+    #[test]
+    fn splits_script_lines_and_ignores_blank_and_comment_lines() {
+        let commands = ScriptLines::new(b"#!/usr/bin/domiscript\r\necho hi; version\n\n# done")
+            .collect::<std::vec::Vec<_>>();
+        assert_eq!(commands, [b"echo hi".as_slice(), b"version".as_slice()]);
     }
 }

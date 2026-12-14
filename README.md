@@ -13,14 +13,15 @@ uses UEFI console or memory-allocation services. Its current subsystems are:
 - **Memory:** a physical page allocator initialized from the final UEFI memory
   map. It reuses conventional and reclaimed boot-services pages and reserves
   the first MiB.
-- **Hardware:** a freestanding C 16550 COM1 driver, reached through small
-  x86_64 assembly port-I/O routines. The terminal polls the serial device.
+- **Hardware:** a freestanding C 16550 COM1 driver with x86 port I/O. Assembly
+  switches to the dedicated kernel stack during handoff.
 - **Scheduling:** a fixed-capacity cooperative Future executor. Tasks yield at
   poll boundaries; this milestone does not provide preemption.
 - **Files:** a bounded RAM filesystem with `ls`, `cat`, and `write` commands.
   Files are volatile and are lost on reboot.
-- **Shell:** a text-only serial terminal with `help`, `about`, `version`,
-  `mem`, `clear`, and `reboot`.
+- **Shell:** a text-only serial terminal with built-in commands and the
+  Domiscript interpreter. `auth` fails closed until Domi has users and
+  privilege isolation.
 
 This is a real post-UEFI kernel foundation, not a finished general-purpose OS.
 The kernel currently inherits UEFI page tables, is single-core, has no
@@ -43,10 +44,30 @@ src/
     console.rs                   Kernel formatting over serial
     shell.rs                     Terminal task
     arch/x86_64/
-      entry.S                    Stack handoff and x86 port I/O
+      entry.S                    Kernel stack handoff
     drivers/uart.c               Polled 16550 serial driver
 scripts/                          Disk image and QEMU helpers
 ```
+
+## Domiscript
+
+Domiscript runs small `.ds` files from the volatile RAM filesystem. Commands
+are separated by newlines or semicolons; blank lines and lines beginning with
+`#` are ignored. For example:
+
+```text
+write /example.ds echo Hello from Domi; version
+./example.ds
+domiscript ./example.ds
+```
+
+Scripts are limited to 1 KiB, 64 commands, and 128 bytes per command. They can
+use Domi's built-in commands, but do not yet support shell variables, loops,
+processes, or pipelines. `reboot`, nested scripts, and `auth` are rejected
+inside scripts. The `auth ./example.ds` command intentionally does not run the
+script: it fails closed until Domi has real user accounts and privilege
+isolation. This kernel currently runs its terminal in ring 0, so a password
+prompt alone would not provide a genuine `sudo`-like security boundary.
 
 ## Requirements
 
