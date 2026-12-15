@@ -17,8 +17,10 @@ uses UEFI console or memory-allocation services. Its current subsystems are:
   switches to the dedicated kernel stack during handoff.
 - **Scheduling:** a fixed-capacity cooperative Future executor. Tasks yield at
   poll boundaries; this milestone does not provide preemption.
-- **Files:** a bounded RAM filesystem with `ls`, `cat`, and `write` commands.
-  Files are volatile and are lost on reboot.
+- **Files:** a bounded, hierarchical RAM filesystem with directories, nested
+  paths, and familiar `ls`, `cd`, `pwd`, `mkdir`, `touch`, `cat`, `write`,
+  `rm`, and `rmdir` commands. It starts with `/bin`, `/dev`, `/etc`, `/home`,
+  `/tmp`, `/usr`, and `/var`; files are volatile and are lost on reboot.
 - **Shell:** a text-only serial terminal with built-in commands and the
   Domiscript interpreter. `auth` fails closed until Domi has users and
   privilege isolation.
@@ -49,14 +51,34 @@ src/
 scripts/                          Disk image and QEMU helpers
 ```
 
-## Domiscript
+## Files and Domiscript
+
+The RAM filesystem starts the terminal in `/home/user`. Paths can be absolute
+or relative; `.` and `..` are normalized, and files can only be created inside
+existing directories. For example:
+
+```text
+mkdir projects
+cd projects
+touch notes.txt
+write notes.txt My first Domi file
+cat notes.txt
+pwd
+cd ..
+ls
+```
+
+The filesystem is intentionally small: it supports 16 files and 16
+directories, paths up to 64 bytes, and files up to 1 KiB. It is an in-memory
+filesystem, not a Linux disk format; all files reset on reboot. The GPT/FAT EFI
+partition is currently used only to load the bootloader.
 
 Domiscript runs small `.ds` files from the volatile RAM filesystem. Commands
 are separated by newlines or semicolons; blank lines and lines beginning with
 `#` are ignored. For example:
 
 ```text
-write /example.ds echo Hello from Domi; version
+write example.ds echo Hello from Domi; version
 ./example.ds
 domiscript ./example.ds
 ```
@@ -101,9 +123,10 @@ make run
 `/usr/share/OVMF/OVMF_CODE_4M.fd` and
 `/usr/share/OVMF/OVMF_VARS_4M.fd`.
 
-Host-side unit tests cover page-range accounting, filesystem bounds, command
-parsing, and executor task lifecycle. The target build links the C driver and
-assembly handoff into the UEFI-loadable kernel image.
+Host-side unit tests cover page-range accounting, hierarchical filesystem
+operations and bounds, command parsing, and executor task lifecycle. The
+target build links the C driver and assembly handoff into the UEFI-loadable
+kernel image.
 
 ## Design direction
 

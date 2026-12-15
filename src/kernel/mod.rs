@@ -68,10 +68,26 @@ fn start(memory_map: &MemoryMapOwned) -> ! {
     crate::kprint!("Filesystem: bounded RAMFS | Type 'help' for commands.\n\n");
 
     let mut filesystem = RamFs::new();
+    for path in [
+        b"/bin".as_slice(),
+        b"/dev",
+        b"/etc",
+        b"/home",
+        b"/tmp",
+        b"/usr",
+        b"/var",
+        b"/home/user",
+    ] {
+        if filesystem.mkdir(path).is_err() {
+            crate::kprint!("Domi: could not initialize the RAM filesystem.\n");
+            halt();
+        }
+    }
+
     if filesystem
         .write(
             b"/README.TXT",
-            b"Domi is an original Rust operating-system kernel.\nThe current milestone uses a UEFI handoff, x86_64 assembly, and a C UART driver.",
+            b"Domi is an original Rust operating-system kernel.\nTry ls, cd /home/user, mkdir projects, touch note.txt, and pwd.\nThis RAM filesystem is volatile and resets on reboot.",
         )
         .is_err()
     {
